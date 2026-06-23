@@ -6,6 +6,9 @@
 ## Stack
 /node_modules
 /coverage
+/playwright-report
+/test-results
+/.playwright
 
 # Excludes
 ## General

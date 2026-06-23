@@ -30,14 +30,29 @@ C:\> .\adopt.bat
 ### Development
 #### Linux, Windows & Mac
 ```
-$ # Run all tests.
-$  pnpm run test-dev
+$ # Run all unit tests.
+$ pnpm run test-dev
 
-$ # Run a particular test (matching the given pattern).
+$ # Run a particular unit test (matching the given pattern).
 $ pnpm run test-dev -- --testPathPattern "target"
 
-$ # Run all tests with coverage.
-$  pnpm run test-ci
+$ # Run all unit tests with coverage.
+$ pnpm run test-ci
+```
+
+### End-to-End (Playwright)
+```
+$ # Install browser binaries once.
+$ npx playwright install
+
+$ # Run E2E tests.
+$ npm run e2e
+
+$ # Open Playwright UI mode.
+$ npm run e2e:ui
+
+$ # Run the self-play todo journey (headed, single worker).
+$ npm run e2e:selfplay
 ```
 
 ## ToDo
