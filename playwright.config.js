@@ -1,6 +1,11 @@
 /* eslint-disable no-magic-numbers */
 const { defineConfig, devices } = require('@playwright/test');
 
+const defaultBaseUrl = 'http://127.0.0.1:3000';
+const baseURL = process.env.SELFPLAY_URL || defaultBaseUrl;
+const headless = process.env.SELFPLAY_HEADLESS === 'false' ? false : true;
+const hasCustomSelfPlayUrl = Boolean(process.env.SELFPLAY_URL);
+
 module.exports = defineConfig({
 	testDir: './tests/e2e',
 	fullyParallel: true,
@@ -9,7 +14,8 @@ module.exports = defineConfig({
 	workers: process.env.CI ? 1 : undefined,
 	reporter: 'html',
 	use: {
-		baseURL: 'http://127.0.0.1:3000',
+		baseURL,
+		headless,
 		trace: 'on-first-retry',
 	},
 	projects: [
@@ -18,10 +24,12 @@ module.exports = defineConfig({
 			use: { ...devices['Desktop Chrome'] },
 		},
 	],
-	webServer: {
-		command: 'npm start',
-		url: 'http://127.0.0.1:3000',
-		reuseExistingServer: !process.env.CI,
-		timeout: 120000,
-	},
+	webServer: hasCustomSelfPlayUrl
+		? undefined
+		: {
+			command: 'npm start',
+			url: defaultBaseUrl,
+			reuseExistingServer: !process.env.CI,
+			timeout: 120000,
+		},
 });

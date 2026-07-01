@@ -8,12 +8,154 @@ const { test, expect } = require('@playwright/test');
 const scenarioTimeoutMs = 120_000;
 const shortPauseMs = 2_000;
 const finalPauseMs = 30_000;
+const mouseClickHoldMs = 50;
+const mouseMinMoveSteps = 14;
+const mouseMoveSpeedPxPerStep = 18;
+
+const mousePositions = new WeakMap();
+const pointerInjectedPages = new WeakSet();
 
 const randomTask = (prefix) => `${ prefix } ${ Date.now() }`;
 
+const getViewportCenter = (page) => {
+	const viewport = page.viewportSize();
+
+	if(!viewport)
+		return {
+			x: 400,
+			y: 300,
+		};
+
+	return {
+		x: viewport.width / 2,
+		y: viewport.height / 2,
+	};
+};
+
+const getElementCenter = async (locator) => {
+	await locator.scrollIntoViewIfNeeded();
+
+	const box = await locator.boundingBox();
+
+	if(!box)
+		throw new Error('Unable to get element position for smooth mouse movement.');
+
+	return {
+		x: box.x + (box.width / 2),
+		y: box.y + (box.height / 2),
+	};
+};
+
+const ensureMousePointer = async (page) => {
+	if(pointerInjectedPages.has(page))
+		return;
+
+	await page.evaluate(() => {
+		if(document.getElementById('self-play-mouse-pointer'))
+			return;
+
+		const pointer = document.createElement('div');
+
+		pointer.id = 'self-play-mouse-pointer';
+		pointer.setAttribute('aria-hidden', 'true');
+		pointer.style.position = 'fixed';
+		pointer.style.left = '0px';
+		pointer.style.top = '0px';
+		pointer.style.width = '14px';
+		pointer.style.height = '14px';
+		pointer.style.border = '2px solid #111';
+		pointer.style.background = '#fff';
+		pointer.style.borderRadius = '50%';
+		pointer.style.boxShadow = '0 0 0 2px rgba(255,255,255,0.7)';
+		pointer.style.zIndex = '2147483647';
+		pointer.style.pointerEvents = 'none';
+		pointer.style.transform = 'translate(-50%, -50%)';
+
+		document.body.appendChild(pointer);
+	});
+
+	pointerInjectedPages.add(page);
+};
+
+const updateMousePointer = async ({
+	page,
+	x,
+	y,
+}) => {
+	await page.evaluate(({ cursorX, cursorY }) => {
+		const pointer = document.getElementById('self-play-mouse-pointer');
+
+		if(!pointer)
+			return;
+
+		pointer.style.left = `${ cursorX }px`;
+		pointer.style.top = `${ cursorY }px`;
+	}, {
+		cursorX: x,
+		cursorY: y,
+	});
+};
+
+const moveMouseSmoothly = async ({
+	page,
+	to,
+}) => {
+	await ensureMousePointer(page);
+
+	const from = mousePositions.get(page) ?? getViewportCenter(page);
+	const dx = to.x - from.x;
+	const dy = to.y - from.y;
+	const distance = Math.hypot(dx, dy);
+	const steps = Math.max(mouseMinMoveSteps, Math.round(distance / mouseMoveSpeedPxPerStep));
+	const perStepDelayMs = 8;
+
+	await updateMousePointer({
+		page,
+		x: from.x,
+		y: from.y,
+	});
+
+	for(let index = 1; index <= steps; index += 1) {
+		const progress = index / steps;
+		const easedProgress = 1 - Math.pow(1 - progress, 2);
+		const x = from.x + (dx * easedProgress);
+		const y = from.y + (dy * easedProgress);
+
+		await page.mouse.move(x, y);
+		await updateMousePointer({
+			page,
+			x,
+			y,
+		});
+		await page.waitForTimeout(perStepDelayMs);
+	}
+
+	mousePositions.set(page, to);
+};
+
+const clickWithVisibleCursor = async ({
+	page,
+	locator,
+}) => {
+	await expect(locator).toBeVisible();
+
+	const center = await getElementCenter(locator);
+
+	await moveMouseSmoothly({
+		page,
+		to: center,
+	});
+	await page.mouse.down();
+	await page.waitForTimeout(mouseClickHoldMs);
+	await page.mouse.up();
+};
+
 const addTask = async (page, text) => {
 	await page.getByPlaceholder('Enter a task').fill(text);
-	await page.getByRole('button', { name: 'Add' }).click();
+	await clickWithVisibleCursor({
+		page,
+		locator: page.getByRole('button', { name: 'Add' }),
+	});
 };
 
 const taskItem = (page, text) => page.locator('li', { hasText: text });
@@ -48,14 +190,23 @@ const ensureTaskCompletion = async ({
 	const item = taskItem(page, taskText);
 	const checkbox = item.getByRole('checkbox');
 
-	if(completed) {
-		await checkbox.check();
+	const isChecked = await checkbox.isChecked();
+
+	if(completed && !isChecked)
+		await clickWithVisibleCursor({
+			page,
+			locator: checkbox,
+		});
+	else if(!completed && isChecked)
+		await clickWithVisibleCursor({
+			page,
+			locator: checkbox,
+		});
+
+	if(completed)
 		await expect(item).toHaveClass(/completed/);
-	}
-	else {
-		await checkbox.uncheck();
+	else
 		await expect(item).not.toHaveClass(/completed/);
-	}
 
 	await waitAfterAction(page);
 };
@@ -65,9 +216,10 @@ const removeTask = async ({
 	taskText,
 	expectedCount,
 }) => {
-	await taskItem(page, taskText)
-		.getByRole('button', { name: 'Delete' })
-		.click();
+	await clickWithVisibleCursor({
+		page,
+		locator: taskItem(page, taskText).getByRole('button', { name: 'Delete' }),
+	});
 
 	await expect(taskItem(page, taskText)).toHaveCount(0);
 	await expectTotalTasks(page, expectedCount);
@@ -97,7 +249,10 @@ const holdFinalState = async ({ page }) => {
 		await waitAfterAction(page, finalPauseMs);
 	}
 	catch(error) {
-		if(!String(error).includes('Target page, context or browser has been closed'))
+		const message = String(error);
+		const isExpectedInterruption = message.includes('Target page, context or browser has been closed') || message.includes('Test ended');
+
+		if(!isExpectedInterruption)
 			throw error;
 	}
 };
